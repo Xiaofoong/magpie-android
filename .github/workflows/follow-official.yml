@@ -109,6 +109,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache verified packaging dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            toolchain/ecj.jar
+            toolchain/runtime.zip
+          key: ${{ runner.os }}-android-tools-v1-${{ hashFiles('ci/tools-lock.json', 'ci/runtime-lock.json') }}
       - name: Validate release plan and pinned packaging dependencies
         run: |
           python3 ci/package_plan.py --probe probe-artifact/build-plan.json --core core-artifact/build-plan.json
