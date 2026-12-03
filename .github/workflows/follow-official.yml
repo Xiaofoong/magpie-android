@@ -34,6 +34,22 @@ jobs:
           if [ -f Magpie-Mobile-0.1.38-github-source.zip ]; then
             python3 -m zipfile -e Magpie-Mobile-0.1.38-github-source.zip .
           fi
+      - name: Cache Kotlin tools for build-change validation
+        if: github.event_name == 'push'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: toolchain/kotlin
+          key: ${{ runner.os }}-android-kotlin-v1-${{ hashFiles('ci/kotlin-lock.json') }}
+      - name: Verify Kotlin downloads and warm-cache reuse
+        if: github.event_name == 'push'
+        run: |
+          python3 - <<'PYTHON'
+          import sys
+          sys.path.insert(0, 'ci')
+          from kotlin_tools import ensure
+          ensure()
+          ensure()
+          PYTHON
       - name: Check published stable upstream release
         id: plan
         env:
@@ -116,6 +132,11 @@ jobs:
             toolchain/ecj.jar
             toolchain/runtime.zip
           key: ${{ runner.os }}-android-tools-v1-${{ hashFiles('ci/tools-lock.json', 'ci/runtime-lock.json') }}
+      - name: Cache verified Kotlin compiler dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: toolchain/kotlin
+          key: ${{ runner.os }}-android-kotlin-v1-${{ hashFiles('ci/kotlin-lock.json') }}
       - name: Validate release plan and pinned packaging dependencies
         run: |
           python3 ci/package_plan.py --probe probe-artifact/build-plan.json --core core-artifact/build-plan.json
