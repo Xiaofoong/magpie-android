@@ -85,6 +85,12 @@ jobs:
         with:
           go-version-file: official-source/go.mod
           cache-dependency-path: official-source/go.sum
+      - name: Refresh generated upstream documentation indexes
+        working-directory: official-source
+        run: |
+          if [ -f site/docs-index.mjs ]; then
+            node site/docs-index.mjs
+          fi
       - name: Build core and run gateway compatibility contracts
         run: python3 ci/follow_official.py build-core
       - name: Prepare native artifact without signing material
