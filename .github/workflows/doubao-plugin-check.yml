@@ -1,0 +1,39 @@
+name: Check Doubao mobile plugin
+on:
+  pull_request:
+    paths:
+      - 'plugin/**'
+      - 'package.json'
+      - 'Magpie-Mobile-0.1.38-github-source.zip'
+      - '.github/workflows/doubao-plugin-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test account login and model discovery with synthetic fixtures
+        run: npm test
+      - name: Verify the installable plugin package
+        run: npm pack --dry-run
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile the Android wrapper and verify login policy
+        run: |
+          python3 -m zipfile -e Magpie-Mobile-0.1.38-github-source.zip .
+          python3 - <<'PY'
+          import sys,json,pathlib
+          sys.path.insert(0,'ci')
+          from follow_official import download
+          row=json.loads(pathlib.Path('ci/tools-lock.json').read_text())['ecj']
+          download(row['url'],pathlib.Path('verification/ecj.jar'),row['sha256'])
+          PY
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.1'
+          python3 ci/check_doubao_mobile.py --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" --build-tools "$ANDROID_HOME/build-tools/35.0.1" --ecj verification/ecj.jar
