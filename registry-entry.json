@@ -1,6 +1,6 @@
 {
   "package": "@magpie-community/opencode-doubao-mobile-auth",
-  "name": "Doubao Work Mobile",
+  "name": "豆包工作室",
   "providers": [
     "doubao-mobile"
   ],
