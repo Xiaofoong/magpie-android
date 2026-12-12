@@ -1,0 +1,12 @@
+{
+  "package": "@magpie-community/opencode-doubao-mobile-auth",
+  "name": "Doubao Work Mobile",
+  "providers": [
+    "doubao-mobile"
+  ],
+  "community": true,
+  "summary": {
+    "en": "Unofficial Doubao Work: native Android sign-in on compatible hosts, account models, streaming and usage. Uses the same service and credit pool as magpie-doubao; adds private Android login IPC instead of launching desktop Chrome. Android APK support and a real account test are still pending.",
+    "zh": "非官方豆包工作插件：兼容宿主内打开官方登录页，校验账号后读取模型，保留流式对话与额度。与 magpie-doubao 使用相同服务和积分池，新增安卓本机登录通道；安卓安装包与真实账号验证仍待完成。"
+  }
+}

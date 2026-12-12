@@ -1,0 +1,237 @@
+diff --git a/magpie-doubao/index.mjs b/magpie-doubao/index.mjs
+index fab9c63..e1bbeda 100644
+--- a/magpie-doubao/index.mjs
++++ b/magpie-doubao/index.mjs
+@@ -25,6 +25,7 @@ import { checkin as runCheckin, readCheckin, CAMPAIGN_SCENE } from './lib/checki
+ import { normalizeQuota } from './lib/quota.mjs'
+ import { ProviderError } from './lib/errors.mjs'
+ import { icon } from './lib/icon.mjs'
++import { androidLogin, androidLoginDirectory } from './lib/android-login.mjs'
+ 
+ export const PROVIDER = 'doubao'
+ 
+@@ -112,6 +113,42 @@ export default async function DoubaoPodPlugin(input = {}) {
+       // 浏览器 / 客户端路径，那些只覆盖 Windows 和 macOS。Linux 上留着这两个选项
+       // 只会让人点进去失败，所以按平台过滤，只留粘贴 Cookie。
+       methods: [
++        ...(androidLoginDirectory() ? [{
++          type: 'api',
++          keyless: true,
++          android: true,
++          label: '在手机上登录豆包工作',
++          placeholder: '在豆包官方页面登录，然后点“完成登录”',
++          async authorize(_inputs, { signal } = {}) {
++            try {
++              const cookie = await androidLogin({ signal })
++              // Reuse the same verified import and encrypted vault as the other
++              // methods; never claim success from the presence of a cookie alone.
++              const cookies = cookiesFromHeader(cookie)
++              const clientInfo = clientInfoFromCookies(cookies)
++              const session = new DesktopSession(
++                { profile: 'android-login', cookieSnapshot: cookies, clientInfo, bot: '' },
++                { importer: async () => ({ profile: 'android-login', cookies, clientInfo, clientVersion: '' }) },
++              )
++              await session.ready(signal)
++              await adopt(session, { profile: 'android-login' })
++              return {
++                type: 'success',
++                key: JSON.stringify({ version: 1, uid: session.uid, source: 'android-login', bot: session.bot }),
++                accountId: String(session.uid),
++                metadata: { email: session.name, uid: session.uid, source: 'android-login' },
++              }
++            } catch (error) {
++              // Upstream errors can contain headers. Keep credentials out of UI
++              // errors and logs; manual verification stays in the official page.
++              const message = error?.code === 'android_cancelled' || error?.name === 'AbortError'
++                ? '已取消豆包登录。'
++                : error?.code === 'android_timeout' ? '豆包登录已超时，请重新点击登录。'
++                  : '账号校验失败或登录请求已失效。请在豆包官方页面完成登录/验证后重试。'
++              return { type: 'failed', error: message }
++            }
++          },
++        }] : []),
+         // ① 粘贴 Cookie —— 不依赖任何客户端，多平台都能用
+         {
+           type: 'api',
+@@ -290,7 +327,7 @@ export default async function DoubaoPodPlugin(input = {}) {
+         },
+       // Linux 上浏览器 / 客户端导入走不通（lib/cdp.mjs、lib/desktop.mjs 只覆盖
+       // Windows 和 macOS），只留粘贴 Cookie，免得点进去才失败。
+-      ].filter((method) => process.platform !== 'linux' || !method.keyless),
++      ].filter((method) => method.android || (process.platform !== 'linux' && process.platform !== 'android') || !method.keyless),
+ 
+       async loader(getAuth) {
+         return {
+diff --git a/magpie-doubao/lib/android-login.mjs b/magpie-doubao/lib/android-login.mjs
+new file mode 100644
+index 0000000..587ac9a
+--- /dev/null
++++ b/magpie-doubao/lib/android-login.mjs
+@@ -0,0 +1,47 @@
++import { randomBytes } from 'node:crypto'
++import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
++import { isAbsolute, join } from 'node:path'
++import { setTimeout as delay } from 'node:timers/promises'
++
++// Private file IPC advertised by an Android host. No HTTP listener, callback URL,
++// browser debugging port or credentials are exposed to the LAN.
++export function androidLoginDirectory(env = process.env) {
++  const root = env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1
++  return typeof root === 'string' && isAbsolute(root) ? root : undefined
++}
++
++export async function androidLogin({ directory = androidLoginDirectory(), signal, timeout = 300_000, interval = 250 } = {}) {
++  if (!directory) throw new Error('请先更新支持豆包登录窗口的 Magpie Android。')
++  signal?.throwIfAborted()
++  await mkdir(directory, { recursive: true, mode: 0o700 })
++  if ((await lstat(directory)).isSymbolicLink()) throw new Error('登录目录无效。')
++  const folder = await mkdtemp(join(directory, 'login-'))
++  const state = randomBytes(32).toString('hex')
++  const createdAt = Date.now()
++  try {
++    await writeFile(join(folder, 'request.tmp'), JSON.stringify({ version: 1, state, createdAt, expiresAt: createdAt + timeout }), { mode: 0o600, flag: 'wx' })
++    await rename(join(folder, 'request.tmp'), join(folder, 'request.json'))
++    while (Date.now() < createdAt + timeout) {
++      signal?.throwIfAborted()
++      const file = join(folder, 'response.json')
++      let response
++      try {
++        const stat = await lstat(file)
++        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) throw new Error('登录响应无效。')
++        response = JSON.parse(await readFile(file, 'utf8'))
++      } catch (error) {
++        if (error.code !== 'ENOENT') throw error
++      }
++      if (response) {
++        if (response.version !== 1 || response.state !== state) throw new Error('登录会话已变化，请重试。')
++        if (response.status === 'cancelled') throw Object.assign(new Error('已取消豆包登录。'), { code: 'android_cancelled' })
++        if (response.status !== 'success' || typeof response.cookie !== 'string' || /[\r\n]/.test(response.cookie) || !/(?:^|;\s*)sessionid(?:_ss)?=[^;\s]+/.test(response.cookie)) throw new Error('未找到已登录的豆包账号，请重新登录。')
++        return response.cookie
++      }
++      await delay(Math.min(interval, Math.max(1, createdAt + timeout - Date.now())), undefined, { signal })
++    }
++    throw Object.assign(new Error('豆包登录已超时，请重试。'), { code: 'android_timeout' })
++  } finally {
++    await rm(folder, { recursive: true, force: true })
++  }
++}
+diff --git a/magpie-doubao/test/android-login.test.mjs b/magpie-doubao/test/android-login.test.mjs
+new file mode 100644
+index 0000000..13b9b38
+--- /dev/null
++++ b/magpie-doubao/test/android-login.test.mjs
+@@ -0,0 +1,114 @@
++import { test } from 'node:test'
++import assert from 'node:assert/strict'
++import { mkdtemp, readdir, readFile, writeFile, rename, rm, lstat } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { setTimeout as delay } from 'node:timers/promises'
++import { androidLogin, androidLoginDirectory } from '../lib/android-login.mjs'
++import pluginFactory from '../index.mjs'
++
++async function fixture(run) {
++  const dir = await mkdtemp(join(tmpdir(), 'doubao-android-'))
++  try { await run(dir) } finally { await rm(dir, { recursive: true, force: true }) }
++}
++async function pending(dir) {
++  for (let n = 0; n < 300; n++) {
++    for (const name of await readdir(dir)) {
++      const folder = join(dir, name)
++      try { return { folder, request: JSON.parse(await readFile(join(folder, 'request.json'), 'utf8')) } } catch {}
++    }
++    await delay(5)
++  }
++  throw new Error('Native request did not appear')
++}
++async function reply(folder, data) {
++  await writeFile(join(folder, 'reply.tmp'), JSON.stringify(data), { mode: 0o600 })
++  await rename(join(folder, 'reply.tmp'), join(folder, 'response.json'))
++}
++
++test('The host must explicitly advertise an absolute private IPC path', () => {
++  assert.equal(androidLoginDirectory({}), undefined)
++  assert.equal(androidLoginDirectory({ MAGPIE_ANDROID_DOUBAO_LOGIN_V1: 'relative' }), undefined)
++  assert.equal(androidLoginDirectory({ MAGPIE_ANDROID_DOUBAO_LOGIN_V1: '/private/app/login' }), '/private/app/login')
++})
++test('Explicit completion transfers only the selected session and removes the IPC files', async () => fixture(async dir => {
++  const result = androidLogin({ directory: dir, interval: 5 })
++  const { folder, request } = await pending(dir)
++  assert.match(request.state, /^[a-f0-9]{64}$/)
++  assert.equal(request.version, 1)
++  assert.equal(request.expiresAt - request.createdAt, 300_000)
++  assert.equal((await lstat(join(folder, 'request.json'))).mode & 0o777, 0o600)
++  await reply(folder, { version: 1, state: request.state, status: 'success', cookie: 'sessionid=test-session; ttwid=test' })
++  assert.equal(await result, 'sessionid=test-session; ttwid=test')
++  assert.deepEqual(await readdir(dir), [])
++}))
++test('Cancellation, wrong state, missing login and malformed replies all fail and clean up', async () => {
++  for (const variant of ['cancel', 'state', 'missing', 'newline', 'invalid']) await fixture(async dir => {
++    const result = androidLogin({ directory: dir, interval: 5 })
++    const rejected = assert.rejects(result)
++    const { folder, request } = await pending(dir)
++    if (variant === 'invalid') await writeFile(join(folder, 'response.json'), '{broken')
++    else await reply(folder, {
++      version: 1, state: variant === 'state' ? 'wrong' : request.state,
++      status: variant === 'cancel' ? 'cancelled' : 'success',
++      cookie: variant === 'missing' ? 'ttwid=no-session' : variant === 'newline' ? 'sessionid=test\r\nX: injected' : 'sessionid=test',
++    })
++    await rejected
++    assert.deepEqual(await readdir(dir), [])
++  })
++})
++test('Abort and timeout remove pending requests without sending any network traffic', async () => {
++  await fixture(async dir => {
++    const controller = new AbortController()
++    const result = androidLogin({ directory: dir, signal: controller.signal, interval: 5 })
++    const rejected = assert.rejects(result, { name: 'AbortError' })
++    await pending(dir); controller.abort(); await rejected
++    assert.deepEqual(await readdir(dir), [])
++  })
++  await fixture(async dir => {
++    await assert.rejects(androidLogin({ directory: dir, timeout: 25, interval: 5 }), /超时/)
++    assert.deepEqual(await readdir(dir), [])
++  })
++})
++test('Phone sign-in verifies upstream identity, persists the encrypted account and lists live models', async () => fixture(async dir => {
++  const previous = { bridge: process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1, vault: process.env.DOUBAO_WORK_VAULT, fetch: globalThis.fetch }
++  process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1 = join(dir, 'ipc')
++  process.env.DOUBAO_WORK_VAULT = join(dir, 'vault')
++  globalThis.fetch = async url => {
++    const path = new URL(url).pathname
++    if (path.includes('/passport/account/info')) return Response.json({ code: 0, data: { user_id_str: 'android-test', screen_name: 'Android Test' } })
++    if (path.includes('/alice/user/launch')) return Response.json({ code: 0, data: { assistant_bot_id: '777', config: { web_id: '9', ttwid: 'tt' } } })
++    if (path.includes('brief_list')) return Response.json({ code: 0, data: { modeSelectData: { menuConfV2: { mode_list: { item_list: [{
++      mode_id: '3', agent_mode: 1, default_conversation_mode: 'office', model_list: { item_list: [{
++        model_item_key: 'person-kimi-k3-261111', name: 'Kimi K3', item_id: 10001, agent_mode: 1,
++        conversation_mode_list: ['office'], model_extra_params: { total_window_size: '300000' }, tag_list: [{ text: '1.48x' }],
++      }] },
++    }] } } } } })
++    if (path === '/chat') return new Response('<html></html>')
++    return Response.json({ code: 0, data: {} })
++  }
++  try {
++    const plugin = await pluginFactory({})
++    const method = plugin.auth.methods.find(m => m.android)
++    assert.equal(method.keyless, true)
++    const result = method.authorize()
++    // androidLogin creates the root asynchronously.
++    for (let n = 0; n < 100; n++) { try { await lstat(process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1); break } catch { await delay(5) } }
++    const { folder, request } = await pending(process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1)
++    await reply(folder, { version: 1, state: request.state, status: 'success', cookie: 'sessionid=test-android-session' })
++    const signed = await result
++    assert.equal(signed.type, 'success')
++    assert.equal(signed.accountId, 'android-test')
++    assert.ok(!JSON.stringify(signed).includes('test-android-session'))
++    const { loadAccount } = await import('../lib/vault.mjs')
++    const account = await loadAccount('android-test')
++    assert.equal(account.cookies.find(c => c.name === 'sessionid').value, 'test-android-session')
++    const models = await plugin.provider.models({ models: {} }, { auth: { type: 'api', key: signed.key } })
++    assert.ok(models['kimi-k3'])
++    assert.deepEqual(await readdir(process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1), [])
++  } finally {
++    globalThis.fetch = previous.fetch
++    if (previous.bridge === undefined) delete process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1; else process.env.MAGPIE_ANDROID_DOUBAO_LOGIN_V1 = previous.bridge
++    if (previous.vault === undefined) delete process.env.DOUBAO_WORK_VAULT; else process.env.DOUBAO_WORK_VAULT = previous.vault
++  }
++}))

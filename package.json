@@ -1,0 +1,42 @@
+{
+  "name": "@magpie-community/opencode-doubao-mobile-auth",
+  "version": "0.1.0",
+  "description": "Unofficial Doubao Work provider with native Android sign-in and account model discovery. Requires an Android host implementing the documented private login bridge.",
+  "type": "module",
+  "main": "./plugin/index.mjs",
+  "files": [
+    "plugin/index.mjs",
+    "plugin/lib",
+    "plugin/README.md",
+    "plugin/CREDITS.md",
+    "plugin/LICENSE",
+    "README.md",
+    "LICENSE",
+    "plugin/CHANGELOG.md"
+  ],
+  "license": "MIT",
+  "author": "Xiaofoong",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xiaofoong/magpie-android.git"
+  },
+  "keywords": [
+    "magpie",
+    "opencode",
+    "opencode-plugin",
+    "doubao",
+    "doubao-work",
+    "android"
+  ],
+  "scripts": {
+    "test": "node --test plugin/test/android-login.test.mjs plugin/test/index.test.mjs plugin/test/provider-models.test.mjs plugin/test/models.test.mjs plugin/test/models-ssr.test.mjs plugin/test/vault.test.mjs"
+  },
+  "magpie": {
+    "name": "豆包工作 · 手机登录（测试版）",
+    "maxConcurrency": 1,
+    "summary": {
+      "en": "Unofficial Doubao Work: native Android sign-in on compatible hosts, account models, streaming and usage. Uses the same service and credit pool as magpie-doubao; adds private Android login IPC instead of launching desktop Chrome. Android APK support and a real account test are still pending.",
+      "zh": "非官方豆包工作插件：兼容宿主内打开官方登录页，校验账号后读取模型，保留流式对话与额度。与 magpie-doubao 使用相同服务和积分池，新增安卓本机登录通道；安卓安装包与真实账号验证仍待完成。"
+    }
+  }
+}
