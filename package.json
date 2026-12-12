@@ -32,7 +32,7 @@
     "test": "node --test plugin/test/android-login.test.mjs plugin/test/index.test.mjs plugin/test/provider-models.test.mjs plugin/test/models.test.mjs plugin/test/models-ssr.test.mjs plugin/test/vault.test.mjs"
   },
   "magpie": {
-    "name": "豆包工作 · 手机登录（测试版）",
+    "name": "豆包工作室",
     "maxConcurrency": 1,
     "summary": {
       "en": "Unofficial Doubao Work: native Android sign-in on compatible hosts, account models, streaming and usage. Uses the same service and credit pool as magpie-doubao; adds private Android login IPC instead of launching desktop Chrome. Android APK support and a real account test are still pending.",
