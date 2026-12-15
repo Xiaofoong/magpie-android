@@ -1,42 +1,14 @@
 {
-  "name": "@magpie-community/opencode-doubao-mobile-auth",
-  "version": "0.1.1",
-  "description": "Unofficial Doubao Work provider with native Android sign-in and account model discovery. Requires an Android host implementing the documented private login bridge.",
+  "name": "magpie-zcode-mobile-auth",
+  "version": "0.1.0",
   "type": "module",
-  "main": "./plugin/index.mjs",
-  "files": [
-    "plugin/index.mjs",
-    "plugin/lib",
-    "plugin/README.md",
-    "plugin/CREDITS.md",
-    "plugin/LICENSE",
-    "README.md",
-    "LICENSE",
-    "plugin/CHANGELOG.md"
-  ],
+  "main": "./index.mjs",
+  "files": ["index.mjs", "lib", "README.md", "LICENSE"],
+  "description": "ZCode 手机版：浏览器授权、账号模型与套餐、赠送套餐状态和领取。",
   "license": "MIT",
-  "author": "Xiaofoong",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Xiaofoong/magpie-android.git"
-  },
-  "keywords": [
-    "magpie",
-    "opencode",
-    "opencode-plugin",
-    "doubao",
-    "doubao-work",
-    "android"
-  ],
-  "scripts": {
-    "test": "node --test plugin/test/android-login.test.mjs plugin/test/browser-checkin.test.mjs plugin/test/quota-checkin.test.mjs plugin/test/index.test.mjs plugin/test/provider-models.test.mjs plugin/test/models.test.mjs plugin/test/models-ssr.test.mjs plugin/test/vault.test.mjs"
-  },
-  "magpie": {
-    "name": "豆包工作室",
-    "maxConcurrency": 1,
-    "summary": {
-      "en": "Unofficial Doubao Work with Android sign-in, account models and usage. Adds an opt-in, visible official-page check-in experiment on compatible Android hosts; real account redemption remains unverified.",
-      "zh": "非官方豆包工作插件：配套安卓宿主内登录、账号模型、流式对话和额度查询。新增用户手动触发的浏览器签到试验，打开官方活动页后回查状态；真实领取尚待手机验证。"
-    }
-  }
+  "dependencies": {"@magpie-community/opencode-zcode-auth": "0.1.84"},
+  "scripts": {"test": "node --test test/*.test.mjs"},
+  "keywords": ["magpie", "opencode", "opencode-plugin", "zcode", "mobile"],
+  "repository": {"type":"git","url":"https://github.com/Xiaofoong/magpie-android.git"},
+  "magpie": {"name":"ZCode 手机版","maxConcurrency":3,"summary":{"zh":"基于社区 ZCode 0.1.84 的手机适配：浏览器登录 Z.ai、Z.ai 国内或智谱，显示账号模型与套餐，领取官方实际提供的赠送套餐。验证码按官方要求处理。"}}
 }
