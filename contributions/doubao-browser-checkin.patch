@@ -1,0 +1,230 @@
+--- /dev/null
++++ b/android/app/src/main/java/ai/magpie/mobile/DoubaoBrowserIdentity.java
+@@ -0,0 +1,40 @@
++package ai.magpie.mobile;
++
++import java.io.*;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import javax.net.ssl.HttpsURLConnection;
++import org.json.JSONObject;
++
++/** Read-only identity check, with a fixed HTTPS destination and no redirects. */
++final class DoubaoBrowserIdentity {
++  static String account(String cookie, String userAgent) throws Exception {
++    if (!DoubaoLoginPolicy.hasSession(cookie)) throw new IOException();
++    HttpsURLConnection c = (HttpsURLConnection) new URL(
++        "https://www.doubao.com/passport/account/info/v2/?aid=497858&account_sdk_source=web&sdk_version=2.2.5").openConnection();
++    try {
++      c.setInstanceFollowRedirects(false); c.setConnectTimeout(15000); c.setReadTimeout(15000);
++      c.setRequestMethod("GET"); c.setRequestProperty("Cookie", cookie);
++      c.setRequestProperty("User-Agent", userAgent); c.setRequestProperty("Accept", "application/json");
++      c.setRequestProperty("Referer", "https://www.doubao.com/chat/");
++      if (c.getResponseCode() != 200) throw new IOException();
++      ByteArrayOutputStream out = new ByteArrayOutputStream();
++      try (InputStream in = c.getInputStream()) {
++        byte[] buffer = new byte[4096]; int n;
++        while ((n = in.read(buffer)) != -1) {
++          if (out.size() + n > 65536) throw new IOException();
++          out.write(buffer, 0, n);
++        }
++      }
++      JSONObject response = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
++      if ((response.has("code") && response.optInt("code", -1) != 0)
++          || "error".equals(response.optString("message"))) throw new IOException();
++      JSONObject data = response.getJSONObject("data");
++      String id = data.optString("user_id_str", "");
++      if (id.length() == 0) id = data.optString("user_id", "");
++      if ("0".equals(id) || data.optBoolean("is_visitor_account")
++          || !DoubaoLoginPolicy.validPurpose("checkin", id)) throw new IOException();
++      return id;
++    } finally { c.disconnect(); }
++  }
++}
+--- a/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginActivity.java
++++ b/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginActivity.java
+@@ -6,44 +6,63 @@
+ import android.os.*;
+ import android.webkit.*;
+ import android.widget.*;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import org.json.JSONObject;
+ 
+ /** The user signs in on Doubao's HTTPS page and explicitly completes the import. */
+ public final class DoubaoLoginActivity extends Activity {
+   private final Handler main = new Handler(Looper.getMainLooper());
+   private WebView browser;
+   private TextView message;
+-  private String name, state;
+-  private boolean done;
++  private Button completeButton;
++  private String name, state, accountId;
++  private boolean done, destroyed, checkin, checkingIdentity, verified;
++  private final ExecutorService identityWorker = Executors.newSingleThreadExecutor();
++  private static final String CHECKIN_URL = "https://www.doubao.com/pc/agent-explore";
++  // A browser compatibility hint only. No device IDs, eligibility or risk tokens are invented.
++  private static final String CHECKIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.38.20";
+ 
+   @Override public void onCreate(Bundle saved) {
+     super.onCreate(saved);
+     name = getIntent().getStringExtra("request");
+-    try { state = DoubaoLoginRequests.request(this, name).getString("state"); }
++    try {
++      JSONObject request = DoubaoLoginRequests.request(this, name);
++      state = request.getString("state"); checkin = "checkin".equals(request.optString("purpose"));
++      accountId = request.optString("accountId");
++    }
+     catch (Exception e) { finish(); return; }
+     getWindow().setStatusBarColor(NativeUi.BG); getWindow().setNavigationBarColor(NativeUi.BG);
+     LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL); body.setBackgroundColor(NativeUi.BG);
+     message = new TextView(this); message.setTextColor(NativeUi.INK); message.setTextSize(14); message.setPadding(16, 12, 16, 12);
+-    message.setText("豆包工作登录 · doubao.com\n请在官方页面登录，再点完成登录。账号仅保存在此手机。"); body.addView(message);
++    message.setText(checkin ? "豆包工作室 · 浏览器签到试验\n正在核对网页登录账号；核对成功后才打开活动页。"
++        : "豆包工作登录 · doubao.com\n请在官方页面登录，再点完成登录。账号仅保存在此手机。"); body.addView(message);
+     browser = new WebView(this); browser.setBackgroundColor(Color.WHITE);
+     WebSettings s = browser.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
+     s.setAllowFileAccess(false); s.setAllowContentAccess(false); s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
++    if (checkin) { s.setUserAgentString(CHECKIN_UA); s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true); browser.setInitialScale(80); }
+     CookieManager.getInstance().setAcceptCookie(true); CookieManager.getInstance().setAcceptThirdPartyCookies(browser, false);
+     browser.setWebViewClient(new WebViewClient() {
+       @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+         if (!r.isForMainFrame()) return false;
+         Uri u = r.getUrl();
+         if (DoubaoLoginPolicy.official(u.getScheme(), u.getHost())) return false;
+-        message.setText("请使用豆包页面的手机号登录。此登录窗口只打开 doubao.com 官方页面。"); return true;
++        message.setText("此窗口只打开 doubao.com 官方 HTTPS 页面。"); return true;
+       }
+-      @Override public void onReceivedSslError(WebView v, SslErrorHandler h, android.net.http.SslError e) { h.cancel(); message.setText("无法验证豆包网站证书，请稍后重试。"); }
++      @Override public void onReceivedSslError(WebView v, SslErrorHandler h, android.net.http.SslError e) {
++        h.cancel(); verified = false; if (checkin) completeButton.setEnabled(false);
++        message.setText("无法验证豆包网站证书，请稍后重试。");
++      }
+     });
+     body.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
+     LinearLayout actions = new LinearLayout(this);
+     Button cancel = new Button(this); cancel.setText("取消"); cancel.setOnClickListener(v -> cancelLogin());
+-    Button complete = new Button(this); complete.setText("完成登录"); complete.setOnClickListener(v -> complete());
+-    actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1)); actions.addView(complete, new LinearLayout.LayoutParams(0, -2, 1));
++    completeButton = new Button(this); completeButton.setText(checkin ? "完成并回查状态" : "完成登录"); completeButton.setOnClickListener(v -> complete());
++    completeButton.setEnabled(!checkin);
++    actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1)); actions.addView(completeButton, new LinearLayout.LayoutParams(0, -2, 1));
+     body.addView(actions); setContentView(body);
+-    browser.loadUrl("https://www.doubao.com/chat/"); main.postDelayed(expiry, 1000);
++    if (checkin) verifyCheckinAccount(false); else browser.loadUrl("https://www.doubao.com/chat/");
++    main.postDelayed(expiry, 1000);
+   }
+   private final Runnable expiry = new Runnable() {
+     @Override public void run() {
+@@ -54,11 +73,39 @@
+     }
+   };
+   private void complete() {
++    if (checkin) { if (verified) verifyCheckinAccount(true); return; }
++    sendCompletion();
++  }
++  private void verifyCheckinAccount(final boolean finishing) {
++    if (checkingIdentity || done || destroyed || isFinishing()) return;
++    checkingIdentity = true; completeButton.setEnabled(false);
++    final String cookie = CookieManager.getInstance().getCookie("https://www.doubao.com/");
++    identityWorker.execute(() -> {
++      boolean matched = false;
++      try { matched = DoubaoLoginPolicy.sameAccount(accountId, DoubaoBrowserIdentity.account(cookie, CHECKIN_UA)); }
++      catch (Exception ignored) { /* No headers, cookies or upstream errors enter the UI/log. */ }
++      final boolean valid = matched;
++      main.post(() -> {
++        checkingIdentity = false;
++        if (done || destroyed || isFinishing()) return;
++        verified = valid;
++        if (!valid) {
++          browser.stopLoading(); browser.loadUrl("about:blank");
++          message.setText("未能确认网页登录账号与所选账号一致。请返回 Magpie，使用该账号重新登录后再试。\n本次没有点击签到。");
++          return;
++        }
++        if (finishing) { sendCompletion(); return; }
++        message.setText("账号已核对 · " + accountId + "\n请在官方页面手动点一次签到，完成后点下方回查。页面显示拒绝或验证时请按官方提示处理。");
++        completeButton.setEnabled(true); browser.loadUrl(CHECKIN_URL);
++      });
++    });
++  }
++  private void sendCompletion() {
+     String cookie = CookieManager.getInstance().getCookie("https://www.doubao.com/");
+     if (!DoubaoLoginPolicy.hasSession(cookie)) { message.setText("还没有检测到登录账号，请先在豆包页面完成登录。"); return; }
+     try {
+       CookieManager.getInstance().flush(); DoubaoLoginRequests.respond(this, name, state, cookie);
+-      done = true; Toast.makeText(this, "正在校验账号并读取模型…", Toast.LENGTH_SHORT).show(); finish();
++      done = true; Toast.makeText(this, checkin ? "正在回查官方签到状态…" : "正在校验账号并读取模型…", Toast.LENGTH_SHORT).show(); finish();
+     } catch (Exception e) { message.setText("登录请求已失效，请返回 Magpie 重新点击登录。"); }
+   }
+   private void cancelLogin() {
+@@ -67,7 +114,9 @@
+   }
+   @Override public void onBackPressed() { cancelLogin(); }
+   @Override protected void onDestroy() {
++    destroyed = true;
+     main.removeCallbacksAndMessages(null);
++    identityWorker.shutdownNow();
+     if (!isChangingConfigurations() && !done) { try { DoubaoLoginRequests.respond(this, name, state, null); } catch (Exception ignored) {} }
+     if (browser != null) { browser.stopLoading(); browser.destroy(); }
+     super.onDestroy();
+--- a/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginPolicy.java
++++ b/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginPolicy.java
+@@ -16,4 +16,11 @@
+     return cookie != null && cookie.length() <= 60000 && !cookie.contains("\r")
+         && !cookie.contains("\n") && java.util.regex.Pattern.compile("(?:^|;\\s*)sessionid(?:_ss)?=[^;\\s]+").matcher(cookie).find();
+   }
++  static boolean validPurpose(String purpose, String account) {
++    return "login".equals(purpose) || ("checkin".equals(purpose)
++        && account != null && account.matches("[A-Za-z0-9_-]{1,120}"));
++  }
++  static boolean sameAccount(String expected, String actual) {
++    return validPurpose("checkin", expected) && expected.equals(actual);
++  }
+ }
+--- a/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginRequests.java
++++ b/android/app/src/main/java/ai/magpie/mobile/DoubaoLoginRequests.java
+@@ -27,6 +27,7 @@
+     }
+     JSONObject r = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+     if (r.optInt("version") != 1 || !DoubaoLoginPolicy.valid(r.optString("state"), r.optLong("createdAt"), r.optLong("expiresAt"), System.currentTimeMillis())) throw new IOException();
++    if (!DoubaoLoginPolicy.validPurpose(r.optString("purpose", "login"), r.optString("accountId"))) throw new IOException();
+     return r;
+   }
+   static String pending(Context c, String handled) {
+--- a/android/app/src/main/java/ai/magpie/mobile/GatewayService.java
++++ b/android/app/src/main/java/ai/magpie/mobile/GatewayService.java
+@@ -359,6 +359,7 @@
+       env.put("MAGPIE_WEB_KEY", webKey(this));
+       env.put("MAGPIE_NATIVE_ADDR", "127.0.0.1:3431");
+       env.put("MAGPIE_ANDROID_DOUBAO_LOGIN_V1", DoubaoLoginRequests.root(this).getAbsolutePath());
++      env.put("MAGPIE_ANDROID_DOUBAO_CHECKIN_V1", DoubaoLoginRequests.root(this).getAbsolutePath());
+       env.put("MAGPIE_ANDROID_DNS_FILE", new File(getFilesDir(), "dns.txt").getAbsolutePath());
+       env.put("DO_NOT_TRACK", "1");
+       env.put("NO_COLOR", "1");
+--- a/android/release.json
++++ b/android/release.json
+@@ -1,6 +1,6 @@
+ {
+   "wrapperVersion": "0.1.114",
+-  "mobileRevision": 22,
++  "mobileRevision": 23,
+   "versionCode": 29886480,
+   "versionName": "0.1.18-core0.1.1825",
+   "upstreamVersion": "0.1.1825",
+--- a/android/tests/DoubaoLoginPolicyTest.java
++++ b/android/tests/DoubaoLoginPolicyTest.java
+@@ -18,6 +18,14 @@
+     check(!DoubaoLoginPolicy.hasSession("ttwid=abc; sessionid="));
+     check(!DoubaoLoginPolicy.hasSession("sessionid=abc\r\nInjected: header"));
+     check(!DoubaoLoginPolicy.hasSession("other_sessionid=example"));
++    check(DoubaoLoginPolicy.validPurpose("login", ""));
++    check(DoubaoLoginPolicy.validPurpose("checkin", "900"));
++    check(!DoubaoLoginPolicy.validPurpose("checkin", ""));
++    check(!DoubaoLoginPolicy.validPurpose("checkin", "../other"));
++    check(!DoubaoLoginPolicy.validPurpose("background-checkin", "900"));
++    check(DoubaoLoginPolicy.sameAccount("900", "900"));
++    check(!DoubaoLoginPolicy.sameAccount("900", "901"));
++    check(!DoubaoLoginPolicy.sameAccount("", ""));
+     System.out.println("Doubao login policy checks passed");
+   }
+ }
