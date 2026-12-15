@@ -134,20 +134,22 @@ export function cardWindows(cards) {
 /**
  * 把签到状态做成一个额度窗口。
  *
- * 签到只能在豆包电脑版完成（Web 侧被服务端以 710010702 拒绝），所以这里只做
- * 展示：今天签没签、连续几天、能领多少。没签时提示去客户端点一下，
- * 但不会谎报已签，也不会替用户发那些注定失败的请求。
+ * 自动钩子仅查询状态，另有用户明确触发的浏览器活动页试验。
+ * 这里只展示已签、连续天数和服务端确认的奖励；不把资格不足的任务标成可领，
+ * 也不把打开页面或点击过按钮视为已签。
  */
 export function checkinWindow(state) {
   if (!state?.found) return undefined
   const note = state.claimed
     ? `今日已签${state.streak ? ` · 连续 ${state.streak} 天` : ''}`
-    : `今日未签${state.points ? ` · 可领 ${state.points} 额度` : ''}`
+    : state.claimable === true
+      ? `今日未签${state.points ? ` · 活动奖励 ${state.points} 额度` : ''}`
+      : '今日未签 · 当前未满足领取条件'
   return [{
     name: `每日签到（${note}）`,
     ...(state.streak !== undefined ? { streak: state.streak } : {}),
-    ...(state.points !== undefined ? { credit: state.points } : {}),
-    ...(state.claimed ? { usedNote: '已领取' } : { usedNote: '需去豆包电脑版领' }),
+    ...((state.claimed || state.claimable === true) && state.points !== undefined ? { credit: state.points } : {}),
+    ...(state.claimed ? { usedNote: '已领取' } : { usedNote: '以官方活动页为准' }),
   }]
 }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Add a user-confirmed Android official-page check-in experiment, gated by a separate host capability.
+- Verify the browser account before opening the activity page and again before accepting completion.
+- Keep the daily/automatic hook read-only; report success only after a fresh official state confirms it.
+- Preserve existing login/model behavior and add offline coverage for wrong-account, cancellation, duplicate-window and false-success cases.
+- Real-device redemption remains unverified; this version opens a visible WebView, not a bundled headless Chromium.
+
 ## 0.1.0
 
 - Add native Android Doubao Work sign-in through an explicitly advertised app-private file bridge.

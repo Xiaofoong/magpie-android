@@ -21,11 +21,11 @@ import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mj
 import { cookiesFromDebugPort, launchDebugBrowser } from './lib/cdp.mjs'
 import { saveAccount, loadAccount, listAccounts, removeAccount } from './lib/vault.mjs'
 import { chat } from './lib/chat.mjs'
-import { checkin as runCheckin, readCheckin, CAMPAIGN_SCENE } from './lib/checkin.mjs'
+import { checkin as runCheckin, readCheckin, campaignGroup, CAMPAIGN_SCENE } from './lib/checkin.mjs'
 import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
-import { androidLogin, androidLoginDirectory } from './lib/android-login.mjs'
+import { androidLogin, androidLoginDirectory, androidCheckinDirectory } from './lib/android-login.mjs'
 
 export const PROVIDER = 'doubao-mobile'
 
@@ -56,6 +56,15 @@ export default async function DoubaoPodPlugin(input = {}) {
 
   /** 账号 → 会话。按 uid 缓存，一个进程内复用 Cookie。 */
   const sessions = new Map()
+  const checkinWindows = new Set()
+
+  function withBrowserCheckin(usage) {
+    if (input.magpie?.cardActions !== true || !androidCheckinDirectory()) return usage
+    return { ...usage, actions: [{
+      id: 'browser-checkin', label: '浏览器签到（试验）',
+      confirm: '将打开官方活动页，由你手动点击签到。实验方案可能失败，失败领取有损失当天领取机会的历史记录；请勿反复点击。完成后会回查官方状态，是否继续？',
+    }] }
+  }
 
   function bindingOf(auth) {
     if (auth?.type !== 'api' || typeof auth.key !== 'string') {
@@ -375,7 +384,7 @@ export default async function DoubaoPodPlugin(input = {}) {
         try {
           const summary = await settle('/alice/commerce/sale/subscription/quota/summary/', { product_line: 'membership' })
           if (!summary) {
-            return { error: '额度汇总暂时取不到，稍后会自动重试', windows: [] }
+            return withBrowserCheckin({ error: '额度汇总暂时取不到，稍后会自动重试', windows: [] })
           }
           // overview 只提供套餐名，拿不到就用 summary 里的订阅信息兜底
           const overview = await settle('/alice/commerce/sale/subscription/overview/', { product_line: 'membership' })
@@ -390,16 +399,66 @@ export default async function DoubaoPodPlugin(input = {}) {
           let checkin = session.checkinCache
           if (!checkin || Date.now() - (session.checkinAt ?? 0) > 600_000) {
             try {
-              checkin = readCheckin(await session.json('/alice/ug/campaign/v3/detail/', { campaign_group_code: CAMPAIGN_SCENE }))
+              checkin = readCheckin(await session.json('/alice/ug/campaign/v3/detail/', { campaign_group_code: campaignGroup(session.launch) || CAMPAIGN_SCENE }))
               session.checkinCache = checkin
               session.checkinAt = Date.now()
             } catch { /* 签到状态取不到不影响额度 */ }
           }
-          return normalizeQuota(overview ?? {}, summary, session.name, checkin, cards)
+          return withBrowserCheckin(normalizeQuota(overview ?? {}, summary, session.name, checkin, cards))
         } catch (error) {
           if (!(error instanceof ProviderError)) throw error
           return { error: error.message, windows: [], ...(error.signIn ? { signIn: error.signIn } : {}) }
         }
+      },
+
+      // Only a user-confirmed card action can open the visible browser experiment.
+      // The daily/automatic hook below remains read-only.
+      async action(getAuth, _provider, { id, signal } = {}) {
+        const directory = androidCheckinDirectory()
+        if (id !== 'browser-checkin' || input.magpie?.cardActions !== true || !directory) {
+          throw new Error('当前宿主不支持豆包浏览器签到试验，请更新配套 APK。')
+        }
+        const auth = await getAuth()
+        const binding = bindingOf(auth)
+        const expected = String(binding.uid)
+        if (checkinWindows.has(expected)) throw new Error('该账号的签到页面已打开，请先完成或取消。')
+        checkinWindows.add(expected)
+        try {
+          signal?.throwIfAborted()
+          const original = sessionFor(auth)
+          await original.ready(signal)
+          if (String(original.uid) !== expected) throw new Error('account mismatch')
+          const cookie = await androidLogin({ directory, purpose: 'checkin', accountId: expected, signal })
+          const cookies = cookiesFromHeader(cookie)
+          const clientInfo = clientInfoFromCookies(cookies)
+          const session = new DesktopSession(
+            { profile: 'android-login', cookieSnapshot: cookies, clientInfo, bot: '' },
+            { importer: async () => ({ profile: 'android-login', cookies, clientInfo, clientVersion: '' }) },
+          )
+          await session.ready(signal)
+          if (String(session.uid) !== expected) throw new Error('account mismatch')
+          signal?.throwIfAborted()
+          await adopt(session, { profile: 'android-login' })
+          // No landing/checkin call is made here. All mutations are performed by
+          // the user on the official page; only a fresh server result is trusted.
+          const state = readCheckin(await session.json('/alice/ug/campaign/v3/detail/', {
+            campaign_group_code: campaignGroup(session.launch) || CAMPAIGN_SCENE,
+          }, signal))
+          session.checkinCache = state; session.checkinAt = Date.now()
+          if (state.found && state.claimed) {
+            return { message: `官方状态确认今日已签到${state.streak ? `，连续 ${state.streak} 天` : ''}。额度请查看刷新后的余额。` }
+          }
+          return { message: state.found
+            ? '官方尚未确认今日已签到，本次不记为成功。请核对活动页结果，不要反复领取。'
+            : '暂未查询到每日签到任务，本次不能确认领取成功。' }
+        } catch (error) {
+          // Browser cookies and upstream error payloads must never enter UI text.
+          const current = sessions.get(binding.uid)
+          if (current) current.checkinAt = 0 // A user may have claimed before closing the window.
+          if (error?.code === 'android_cancelled' || error?.name === 'AbortError') return { message: '已取消浏览器签到试验，未确认领取成功。' }
+          if (error?.code === 'android_timeout') throw new Error('签到窗口已超时，未确认领取成功；请先核对官方状态。')
+          throw new Error('未能完成账号核对或官方状态回查，未确认领取成功。请核对所选账号及活动页结果。')
+        } finally { checkinWindows.delete(expected) }
       },
 
       // ------------------------------------------------------------ 每日签到
