@@ -84,6 +84,7 @@ test('Explicit browser completion requires the selected account and fresh offici
   const { folder, request } = await pending(ipc)
   assert.equal(request.purpose, 'checkin')
   assert.equal(request.accountId, '900')
+  assert.equal(request.expiresAt - request.createdAt, 90_000)
   assert.equal(JSON.stringify(request).includes('old-cookie'), false)
   state.claimed = true // Synthetic official response; no real check-in is performed.
   await reply(folder, request)
