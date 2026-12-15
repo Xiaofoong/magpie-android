@@ -428,7 +428,9 @@ export default async function DoubaoPodPlugin(input = {}) {
           const original = sessionFor(auth)
           await original.ready(signal)
           if (String(original.uid) !== expected) throw new Error('account mismatch')
-          const cookie = await androidLogin({ directory, purpose: 'checkin', accountId: expected, signal })
+          // Magpie card actions have a two-minute budget; reserve time to verify
+          // the returned account and read the official result after the window.
+          const cookie = await androidLogin({ directory, purpose: 'checkin', accountId: expected, signal, timeout: 90_000 })
           const cookies = cookiesFromHeader(cookie)
           const clientInfo = clientInfoFromCookies(cookies)
           const session = new DesktopSession(
