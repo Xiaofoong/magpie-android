@@ -10,8 +10,15 @@ export function androidLoginDirectory(env = process.env) {
   return typeof root === 'string' && isAbsolute(root) ? root : undefined
 }
 
-export async function androidLogin({ directory = androidLoginDirectory(), signal, timeout = 300_000, interval = 250 } = {}) {
+// Separate opt-in: an older APK must never open a login window for a check-in.
+export function androidCheckinDirectory(env = process.env) {
+  const root = env.MAGPIE_ANDROID_DOUBAO_CHECKIN_V1
+  return typeof root === 'string' && isAbsolute(root) ? root : undefined
+}
+
+export async function androidLogin({ directory = androidLoginDirectory(), signal, timeout = 300_000, interval = 250, purpose = 'login', accountId } = {}) {
   if (!directory) throw new Error('请先更新支持豆包登录窗口的 Magpie Android。')
+  if (!['login', 'checkin'].includes(purpose) || (purpose === 'checkin' && !/^[A-Za-z0-9_-]{1,120}$/.test(String(accountId ?? '')))) throw new Error('豆包窗口请求无效。')
   signal?.throwIfAborted()
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if ((await lstat(directory)).isSymbolicLink()) throw new Error('登录目录无效。')
@@ -19,7 +26,9 @@ export async function androidLogin({ directory = androidLoginDirectory(), signal
   const state = randomBytes(32).toString('hex')
   const createdAt = Date.now()
   try {
-    await writeFile(join(folder, 'request.tmp'), JSON.stringify({ version: 1, state, createdAt, expiresAt: createdAt + timeout }), { mode: 0o600, flag: 'wx' })
+    await writeFile(join(folder, 'request.tmp'), JSON.stringify({ version: 1, state, createdAt, expiresAt: createdAt + timeout,
+      ...(purpose === 'checkin' ? { purpose, accountId: String(accountId) } : {}),
+    }), { mode: 0o600, flag: 'wx' })
     await rename(join(folder, 'request.tmp'), join(folder, 'request.json'))
     while (Date.now() < createdAt + timeout) {
       signal?.throwIfAborted()

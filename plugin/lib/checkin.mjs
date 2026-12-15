@@ -114,13 +114,13 @@ export async function checkin(session) {
       return {
         outcome: 'ineligible',
         ...credit, ...streak,
-        message: '今日签到暂不可领：豆包按账号投放这个活动，你的账号当前没被投放',
+        message: '今日签到暂不可领：当前未满足官方领取条件，请在官方活动页核对',
       }
     }
     return {
       outcome: 'ineligible',
       ...credit, ...streak,
-      message: '今日未签。豆包把领取限死在电脑版客户端，请在那里点一下',
+      message: '今日未签。此入口仅查询状态，领取请到豆包官方活动页完成。',
     }
   } catch (error) {
     return { outcome: 'failed', message: String(error?.message || error).slice(0, 300) }
