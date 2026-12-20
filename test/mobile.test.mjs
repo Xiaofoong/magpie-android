@@ -20,7 +20,7 @@ test('plugin loads with an isolated provider and preserves original configuratio
   assert.equal(p.provider.id, ID)
   assert.equal(cfg.provider[ID].name, 'Loomy 手机版')
   assert.ok(Object.keys(cfg.provider[ID].models).length > 0)
-  assert.equal(p.auth.methods.length, 3)
+  assert.equal(p.auth.methods.length, 4)
   assert.equal(p.auth.methods[1].prompts.find(p => p.key === 'session').type, 'password')
 })
 

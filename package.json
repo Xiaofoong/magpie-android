@@ -1,6 +1,6 @@
 {
   "name": "magpie-loomy-mobile-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Magpie Loomy 手机版：短信登录、在线模型、真实积分与网页会话签到。",
   "type": "module",
   "main": "./index.mjs",
@@ -11,6 +11,6 @@
   "magpie": {
     "name": "Loomy 手机版",
     "maxConcurrency": 2,
-    "summary": {"zh": "短信验证码登录，实时模型和倍率、双积分钱包；每日签到需要 Loomy 网页会话。基于固定版本社区 Loomy 插件，手机入口与原供应商独立。"}
+    "summary": {"zh": "短信验证码登录，实时模型和倍率、双积分钱包；支持官网安全验证与短信同步签到网页会话，免复制 Cookie。基于固定版本社区 Loomy 插件，手机入口与原供应商独立。"}
   }
 }
