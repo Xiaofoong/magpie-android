@@ -1,6 +1,6 @@
 {
   "name": "magpie-loomy-mobile-auth",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Magpie Loomy 手机版：短信登录、在线模型、真实积分与网页会话签到。",
   "type": "module",
   "main": "./index.mjs",

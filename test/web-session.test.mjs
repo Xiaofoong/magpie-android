@@ -104,6 +104,27 @@ test('missing cookie cannot be replaced with gateway token or login JSON', async
   assert.ok(!seen.some(s => s.path === '/api/auth/me'))
 })
 
+test('old hosts can resolve the authenticated user without passing ctx.account', async () => {
+  const { method } = fixture({ methodOptions: {
+    hasAccounts: async () => true,
+    resolveAccount: async uid => uid === old.userId ? old : undefined,
+  } })
+  const flow = await method.authorize({ phone: '13800138000' })
+  assert.equal(flow.method, 'code')
+  const result = await flow.callback('123456')
+  assert.deepEqual(result, { ...old, type: 'success', webSession: 'synthetic-web' })
+})
+
+test('old hosts never fall back to a different registered account', async () => {
+  for (const target of [undefined, { ...old, userId: 'another-user', uid: 'another-user' }]) {
+    const { method } = fixture({ methodOptions: { hasAccounts: async () => true, resolveAccount: async () => target } })
+    const flow = await method.authorize({ phone: '13800138000' })
+    const result = await flow.callback('123456')
+    assert.equal(result.type, 'failed')
+    assert.ok(!JSON.stringify(result).includes('synthetic-web'))
+  }
+})
+
 test('a rejected or unknown security decision sends no SMS', async () => {
   for (const status of ['failed', 'cancelled', 'expired', 'unrecognized']) {
     const { method, seen } = fixture({ status: { status } })
@@ -169,7 +190,7 @@ test('HTTP errors, redirects and vendor errors cannot be shown as successful web
   await assert.rejects(webRequest('/api/auth/../../other'))
 })
 
-test('the installed plugin can synchronize a website login then confirm a real-shaped check-in', async () => {
+test('the installed plugin supports an old host after refreshing a card, then confirms check-in', async () => {
   const paths = []
   globalThis.fetch = async (url, init) => {
     const path = new URL(url).pathname.replace('/api/workspace/auth/', '/api/auth/')
@@ -184,7 +205,12 @@ test('the installed plugin can synchronize a website login then confirm a real-s
     return Response.json({ success: true, data: { dailyCheckIn: { status: 'claimed', businessDate: JSON.parse(init.body).businessDate, amount: 5000 } } })
   }
   const p = await plugin()
-  const flow = await p.auth.methods.at(-1).authorize({ phone: '13800138000' }, { account: old })
+  const cold = await p.auth.methods.at(-1).authorize({ phone: '13800138000' })
+  assert.equal(cold.type, 'failed')
+  assert.match(cold.error, /刷新余额或立即签到/)
+  assert.equal(paths.length, 0)
+  await p.auth.checkin(async () => old)
+  const flow = await p.auth.methods.at(-1).authorize({ phone: '13800138000' })
   const signed = await flow.callback('123456')
   assert.equal(signed.type, 'success')
   const result = await p.auth.checkin(async () => ({ ...signed, type: 'oauth' }))
