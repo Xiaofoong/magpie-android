@@ -26,7 +26,7 @@ function fixture(options = {}) {
     if (path === '/api/auth/me') return { data: { userId: options.uid ?? old.userId } }
     throw Error('Unexpected request')
   }
-  return { seen, method: webSessionMethod({ request, sleep: async () => {}, ...options.methodOptions }) }
+  return { seen, request, method: webSessionMethod({ request, sleep: async () => {}, ...options.methodOptions }) }
 }
 beforeEach(() => { globalThis.fetch = () => { throw Error('test must not contact live services') } })
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -217,4 +217,80 @@ test('the installed plugin supports an old host after refreshing a card, then co
   assert.equal(result.outcome, 'done')
   assert.equal(result.credit, undefined)
   assert.equal(paths.filter(p => p === '/api/auth/sms-code').length, 1)
+})
+
+test('a delayed SMS response can finish after the old request timeout', async () => {
+  const timeout = AbortSignal.timeout
+  const timers = []
+  // Scale real request budgets down for a behavior test: the old 20 s
+  // budget ends at 80 ms, while the official 70 s budget ends at 280 ms.
+  AbortSignal.timeout = ms => {
+    const c = new AbortController()
+    const timer = setTimeout(() => c.abort(), ms / 250); timer.unref?.(); timers.push(timer)
+    return c.signal
+  }
+  globalThis.fetch = async (_url, init) => new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(replyTimer); reject(Error('aborted')) }
+    const replyTimer = setTimeout(() => {
+      init.signal.removeEventListener('abort', abort)
+      resolve(Response.json({ success: true, data: { messageId: 'slow-synthetic-message', expiresIn: 300 } }))
+    }, 140)
+    init.signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    const result = await webRequest('/api/auth/sms-code', { body: { phone: 'synthetic' } })
+    assert.equal(result.data.messageId, 'slow-synthetic-message')
+  } finally { AbortSignal.timeout = timeout; for (const t of timers) clearTimeout(t) }
+})
+
+test('verification completion gives SMS a separate budget instead of expiring it early', async () => {
+  const f = fixture({ status: { status: 'verified' } })
+  const method = webSessionMethod({ lifetime: 40, request: async (path, init) => {
+    if (path.endsWith('/status')) await new Promise(r => setTimeout(r, 10))
+    if (path === '/api/auth/sms-code') await new Promise(r => setTimeout(r, 80))
+    init.signal?.throwIfAborted()
+    return f.request(path, init)
+  } })
+  const flow = await method.authorize({ phone: '13800138000' }, { account: old })
+  assert.equal((await flow.callback('123456')).type, 'success')
+})
+
+test('progress distinguishes verification, SMS acceptance and failure without exposing secrets', async () => {
+  for (const sendError of [false, true]) {
+    const progress = []
+    const { method } = fixture({ sendError, methodOptions: { onStatus: value => progress.push(value) } })
+    const flow = await method.authorize({ phone: '13800138000' }, { account: old })
+    await flow.callback('123456')
+    assert.ok(progress.some(p => p.phase === 'verification'))
+    assert.ok(progress.some(p => p.phase === 'sending'))
+    assert.equal(progress.some(p => p.phase === 'requested'), !sendError)
+    assert.equal(progress.some(p => p.phase === 'failed'), sendError)
+    assert.ok(!JSON.stringify(progress).includes('13800138000'))
+    for (const token of [claim, page, old.access, 'synthetic-web', '123456']) assert.ok(!JSON.stringify(progress).includes(token))
+  }
+})
+
+test('a failed send remains visible from a read-only card action and check-in', async () => {
+  const toasts = []
+  let smsRequests = 0
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/points/records')) return Response.json({ code: '000000', data: { dailyBalance: 1, balance: 2 } })
+    if (path.endsWith('/sms-challenges')) return Response.json({ success: true, data: challenge() })
+    if (path.endsWith('/status')) return Response.json({ success: true, data: { status: 'verified' } })
+    if (path.endsWith('/cancel')) return Response.json({ success: true, data: {} })
+    if (path.endsWith('/sms-code')) { smsRequests++; return Response.json({ success: false, code: 'SMS_RATE_LIMITED' }, { status: 429 }) }
+    throw Error('unexpected request')
+  }
+  const p = await plugin({ magpie: { cardActions: true }, client: { tui: { showToast: async value => { toasts.push(value) } } } })
+  const usage = await p.auth.usage(async () => old)
+  assert.ok(usage.actions.some(a => a.id === 'loomy-sms-status'))
+  const flow = await p.auth.methods.at(-1).authorize({ phone: '13800138000' }, { account: old })
+  assert.equal((await flow.callback('123456')).type, 'failed')
+  const status = await p.auth.action(async () => old, {}, { id: 'loomy-sms-status' })
+  assert.match(status.message, /过于频繁/)
+  const checkin = await p.auth.checkin(async () => old)
+  assert.match(checkin.message, /过于频繁/)
+  assert.equal(smsRequests, 1)
+  assert.ok(toasts.some(t => t.body.variant === 'error'))
 })
