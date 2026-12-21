@@ -294,3 +294,107 @@ test('a failed send remains visible from a read-only card action and check-in', 
   assert.equal(smsRequests, 1)
   assert.ok(toasts.some(t => t.body.variant === 'error'))
 })
+
+test('transient verification reads recover before exactly one SMS is requested', async () => {
+  const f = fixture({ status: { status: 'verified' } })
+  const progress = []
+  let reads = 0
+  const method = webSessionMethod({ sleep: async () => {}, onStatus: value => progress.push(value), request: async (path, init) => {
+    if (path.endsWith('/status') && ++reads <= 2) throw Object.assign(Error('temporary network failure'), { retryable: true, code: 'NETWORK_ERROR' })
+    return f.request(path, init)
+  } })
+  const flow = await method.authorize({ phone: '13800138000' }, { account: old })
+  assert.equal((await flow.callback('123456')).type, 'success')
+  assert.equal(reads, 3)
+  assert.equal(f.seen.filter(s => s.path === '/api/auth/sms-code').length, 1)
+  assert.equal(f.seen.filter(s => s.path === '/api/auth/sms-challenges').length, 1)
+  assert.equal(progress.filter(p => p.phase === 'retrying').length, 2)
+})
+
+test('repeated read failures stop after three retries and preserve the failing stage', async () => {
+  const f = fixture()
+  const progress = []
+  let reads = 0
+  const method = webSessionMethod({ sleep: async () => {}, onStatus: value => progress.push(value), request: async (path, init) => {
+    if (path.endsWith('/status')) { reads++; throw Object.assign(Error('temporary upstream failure'), { retryable: true, httpStatus: 503 }) }
+    return f.request(path, init)
+  } })
+  const flow = await method.authorize({ phone: '13800138000' }, { account: old })
+  assert.equal((await flow.callback('123456')).type, 'failed')
+  assert.equal(reads, 4)
+  assert.equal(f.seen.filter(s => s.path === '/api/auth/sms-code').length, 0)
+  assert.equal(progress.at(-1).phase, 'failed')
+  assert.equal(progress.at(-1).stage, 'status')
+  assert.equal(progress.at(-1).httpStatus, 503)
+})
+
+test('a refusal is never retried and an uncertain SMS send is never repeated', async () => {
+  for (const failedStage of ['status', 'sms']) {
+    const f = fixture({ status: { status: 'verified' } })
+    let failures = 0
+    const method = webSessionMethod({ sleep: async () => {}, request: async (path, init) => {
+      if (failedStage === 'status' && path.endsWith('/status')) { failures++; throw Object.assign(Error('refused'), { retryable: false, httpStatus: 429 }) }
+      if (failedStage === 'sms' && path === '/api/auth/sms-code') { failures++; throw Object.assign(Error('uncertain send'), { retryable: true, code: 'NETWORK_ERROR' }) }
+      return f.request(path, init)
+    } })
+    const flow = await method.authorize({ phone: '13800138000' }, { account: old })
+    assert.equal((await flow.callback('123456')).type, 'failed')
+    assert.equal(failures, 1)
+  }
+})
+
+test('cancelling during read recovery never resumes polling or sends SMS', async () => {
+  const f = fixture()
+  const controller = new AbortController()
+  let reads = 0
+  const method = webSessionMethod({ request: async (path, init) => {
+    if (path.endsWith('/status')) { reads++; throw Object.assign(Error('temporary network failure'), { retryable: true }) }
+    return f.request(path, init)
+  }, sleep: async (_ms, _value, { signal }) => { controller.abort(); signal.throwIfAborted() } })
+  const flow = await method.authorize({ phone: '13800138000' }, { account: old, signal: controller.signal })
+  assert.equal((await flow.callback('123456')).type, 'failed')
+  assert.equal(reads, 1)
+  assert.ok(!f.seen.some(s => s.path === '/api/auth/sms-code'))
+})
+
+test('request errors carry bounded diagnostic fields and classify transient failures', async () => {
+  for (const [status, code, retryable] of [[503, 'SMS_VERIFICATION_UNAVAILABLE', true], [429, 'SMS_RATE_LIMITED', false], [403, 'CAPTCHA_REJECTED', false]]) {
+    globalThis.fetch = async () => Response.json({ success: false, code, error: 'sensitive-server-message' }, { status, headers: { 'X-Trace-Id': 'd'.repeat(32) } })
+    await assert.rejects(webRequest('/api/auth/sms-challenges/' + id + '/status', { body: { claimToken: claim } }), error => {
+      assert.equal(error.retryable, retryable)
+      assert.equal(error.httpStatus, status)
+      assert.equal(error.traceId, 'd'.repeat(32))
+      assert.ok(!error.message.includes('sensitive-server-message'))
+      return true
+    })
+  }
+})
+
+test('leaving the login window retains whether the SMS was accepted or remains uncertain', async () => {
+  for (const accepted of [true, false]) {
+    const f = fixture({ status: { status: 'verified' } })
+    const controller = new AbortController()
+    const progress = []
+    let ready
+    const waiting = new Promise(resolve => { ready = resolve })
+    const method = webSessionMethod({
+      onStatus: value => { progress.push(value); if (accepted && value.phase === 'requested') ready() },
+      request: async (path, init) => {
+        if (!accepted && path === '/api/auth/sms-code') {
+          ready()
+          await new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(Error('aborted')), { once: true })
+          })
+        }
+        return f.request(path, init)
+      },
+    })
+    const flow = await method.authorize({ phone: '13800138000' }, { account: old, signal: controller.signal })
+    await waiting
+    controller.abort()
+    assert.equal((await flow.callback('123456')).type, 'failed')
+    assert.equal(progress.at(-1).phase, 'cancelled')
+    assert.equal(progress.at(-1).smsState, accepted ? 'accepted' : 'uncertain')
+  }
+})
+
